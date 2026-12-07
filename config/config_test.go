@@ -1,8 +1,84 @@
 package config
 
 import (
+	"encoding/json"
+	"os"
+	"strings"
 	"testing"
+
+	"github.com/xssnick/tonutils-go/address"
 )
+
+// TestGetJettonWalletAddress compares addresses of jetton wallets with the ones calculated by @evaafi/sdk 1.0.2
+func TestGetJettonWalletAddress(t *testing.T) {
+	var want struct {
+		JettonWallets map[string]string `json:"jettonWallets"`
+	}
+	raw, err := os.ReadFile("testdata/addresses.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	if len(want.JettonWallets) != len(mainnetJettons)+len(testnetJettons) {
+		t.Fatalf("jettons want %d, got %d", len(want.JettonWallets), len(mainnetJettons)+len(testnetJettons))
+	}
+
+	owner := address.MustParseAddr("EQBOq441r0EiLi1VXlH_-ez9piPIe_4Kyzk5zNk04jTgfiIH")
+	for key, wantAddress := range want.JettonWallets {
+		network, name, _ := strings.Cut(key, ":")
+		asset, err := GetAssetConfig(Asset(name), network == "testnet")
+		if err != nil {
+			t.Fatalf("failed to get %s config, err: %s", key, err)
+		}
+		if jettonAddress, err := asset.GetJettonWalletAddress(owner); err != nil {
+			t.Errorf("failed to get %s jettonWalletAddress, err: %s", key, err)
+		} else if jettonAddress.String() != wantAddress {
+			t.Errorf("%s jettonWalletAddress want %s, got %s", key, wantAddress, jettonAddress)
+		}
+	}
+}
+
+func TestAsset_ID(t *testing.T) {
+	if GRAM.ID() != TON.ID() || GRAM.ID() != "11876925370864614464799087627157805050745321306404563164673853337929163193738" {
+		t.Errorf("GRAM id want the historical id of TON, got %s", GRAM.ID())
+	}
+	if !GRAM.IsGram() || !TON.IsGram() || USDT.IsGram() {
+		t.Error("wrong native asset detection")
+	}
+	if _, err := GetAssetConfig(GRAM, false); err != nil {
+		t.Errorf("failed to get GRAM config, err: %s", err)
+	}
+}
+
+func TestConfigs(t *testing.T) {
+	configs := append(GetAllMainnetConfigs(), GetLpCopyMainnetConfig(), GetTobMainnetConfig(), GetPythTobMainnetConfig(),
+		GetClassicHEMainnetConfig(), GetPythTobTestnetConfig(), GetClassicTobTestnetConfig(), GetClassicHETestnetConfig())
+	for _, cfg := range configs {
+		for id, asset := range cfg.Assets {
+			if id != asset.ID.String() {
+				t.Errorf("%s: asset %s is keyed by %s", cfg.MasterAddress, asset.Name, id)
+			}
+		}
+		for _, he := range cfg.HECategories {
+			for _, id := range he.Assets {
+				if category, ok := cfg.HECategoryOf(id.String()); !ok || category != he.Category {
+					t.Errorf("%s: asset %s category want %d, got %d", cfg.MasterAddress, id, he.Category, category)
+				}
+				if _, ok := cfg.Assets[id.String()]; !ok {
+					t.Errorf("%s: asset %s of category %d is not in the pool", cfg.MasterAddress, id, he.Category)
+				}
+			}
+		}
+		if (cfg.Pyth == nil) == (len(cfg.Oracles) == 0) && cfg.MasterAddress.String() != ClassicHEMainnet {
+			t.Errorf("%s: want either classic or pyth oracles", cfg.MasterAddress)
+		}
+	}
+	if _, ok := GetAltsMainnetConfig().HECategoryOf(GRAM.ID()); ok {
+		t.Error("alts pool has no high efficiency categories")
+	}
+}
 
 func TestAssetConfig_GetJettonWalletAddress(t *testing.T) {
 	t.Run("AltsMainnetConfigAssets", func(t *testing.T) {
@@ -32,7 +108,6 @@ func TestAssetConfig_GetJettonWalletAddress(t *testing.T) {
 			t.Errorf("failed to get CATI jettonWalletAddress, got %s", jettonAddress.String())
 		}
 
-				
 		/*if jettonAddress, err := cfg.Assets[STON.ID()].GetJettonWalletAddress(cfg.MasterAddress); err != nil {
 			t.Errorf("failed to get STON jettonWalletAddress, err: %s", err)
 		} else if jettonAddress.String() != "EQDXhXpiRYd5hs8x9FnxfCCLqI5dzoB4Lww8MYVVTeTsOC8s" {

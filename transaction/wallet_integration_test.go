@@ -13,7 +13,6 @@ import (
 
 	"github.com/xssnick/tonutils-go/liteclient"
 	"github.com/xssnick/tonutils-go/ton"
-	"github.com/xssnick/tonutils-go/ton/jetton"
 	"github.com/xssnick/tonutils-go/ton/wallet"
 
 	"github.com/evaafi/evaa-go-sdk/asset"
@@ -34,37 +33,27 @@ func TestWallet_SendWithdraw(t *testing.T) {
 		t.Fatal(emptyWalletSeedEnvFatalMsg)
 	}
 	seed := strings.Split(_seed, " ")
+	ctx := context.Background()
 
-	cfg := config.GetMasterTestnetConfig()
+	cfg := config.GetClassicTobTestnetConfig()
 
 	client := liteclient.NewConnectionPool()
-	err := client.AddConnectionsFromConfigUrl(context.Background(), "https://ton.org/testnet-global.config.json")
+	err := client.AddConnectionsFromConfigUrl(ctx, "https://ton.org/testnet-global.config.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	api := ton.NewAPIClient(client)
-	masterchainInfo, err := api.CurrentMasterchainInfo(context.Background())
+	masterchainInfo, err := api.CurrentMasterchainInfo(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	masterAccount, err := api.WaitForBlock(masterchainInfo.SeqNo).GetAccount(ctx, masterchainInfo, cfg.MasterAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
 	assetService := asset.NewParser(cfg)
-	getAssetsDataResult, err := api.WaitForBlock(masterchainInfo.SeqNo).RunGetMethod(context.Background(), masterchainInfo, cfg.MasterAddress, "getAssetsData")
-	if err != nil {
-		t.Fatal(err)
-	}
-	getAssetsConfigResult, err := api.WaitForBlock(masterchainInfo.SeqNo).RunGetMethod(context.Background(), masterchainInfo, cfg.MasterAddress, "getAssetsConfig")
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = assetService.SetInfo(getAssetsDataResult.MustCell(0).AsDict(256), getAssetsConfigResult.MustCell(0).AsDict(256))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	priceService := price.NewService(cfg, nil)
-	prices, err := priceService.GetPrices(context.Background())
-	if err != nil {
+	if _, err = assetService.SetMaster(masterAccount.Data); err != nil {
 		t.Fatal(err)
 	}
 
@@ -72,62 +61,58 @@ func TestWallet_SendWithdraw(t *testing.T) {
 		NetworkGlobalID: wallet.TestnetGlobalID,
 		Workchain:       0,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Log(w.WalletAddress())
 	transactionService := transaction.NewWallet(cfg, w, transaction.NewBuilder(cfg))
 	principalService := principal.NewService(cfg)
+	priceService := price.NewCollector(cfg)
+	gram := config.GRAM.Sha256Hash()
 
 	userSCAddress, err := principalService.CalculateUserSCAddress(w.WalletAddress())
 	if err != nil {
 		t.Fatal(err)
 	}
-	userSCAccount, err := api.WaitForBlock(masterchainInfo.SeqNo).GetAccount(context.Background(), masterchainInfo, userSCAddress)
+	userSCAccount, err := api.WaitForBlock(masterchainInfo.SeqNo).GetAccount(ctx, masterchainInfo, userSCAddress)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if !userSCAccount.IsActive || true {
-		jettonWallet, err := jetton.NewJettonMasterClient(api, cfg.Assets[config.STTON.ID()].JettonMasterAddress).GetJettonWallet(context.Background(), w.WalletAddress())
+	if !userSCAccount.IsActive {
+		amount := big.NewInt(1_000_000_000)
+		t.Log("supply", amount)
+		err = transactionService.SendSupply(ctx, &transaction.SupplyParameters{
+			Options: transaction.Options{IncludeUserCode: true},
+			Asset:   gram,
+			Amount:  amount,
+		}, true)
 		if err != nil {
 			t.Fatal(err)
 		}
-		balance, err := jettonWallet.GetBalance(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if balance.Sign() > 0 {
-			t.Log("supply", balance)
-			err = transactionService.SendSupply(context.Background(), &transaction.SupplyParameters{
-				Asset:            config.STTON.Sha256Hash(),
-				QueryID:          0,
-				IncludeUserCode:  true,
-				Amount:           balance,
-				AmountToTransfer: big.NewInt(0),
-			}, true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(10 * time.Second)
-		}
+		time.Sleep(10 * time.Second)
 
-		masterchainInfo, err = api.CurrentMasterchainInfo(context.Background())
+		masterchainInfo, err = api.CurrentMasterchainInfo(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		userSCAccount, err = api.WaitForBlock(masterchainInfo.SeqNo).GetAccount(context.Background(), masterchainInfo, userSCAddress)
-		if err != nil {
-			t.Fatal(err)
-		}
-		prices, err = priceService.GetPrices(context.Background())
+		userSCAccount, err = api.WaitForBlock(masterchainInfo.SeqNo).GetAccount(ctx, masterchainInfo, userSCAddress)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	userSC, err := principal.NewUserSC(w.WalletAddress()).SetAccData(userSCAccount.Data)
+	userSC := principal.NewUserSC(userSCAddress)
+	if _, err = userSC.SetAccData(userSCAccount.Data); err != nil {
+		t.Fatal(err)
+	}
+
+	// liquidations are checked against spot prices
+	spotPrices, err := priceService.GetPricesForLiquidate(ctx, userSC.Principals())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if health, liquidationAmount, minCollateralAmount, ok := principalService.CalculateLiquidationData(userSC, assetService, prices); ok {
+	if health, liquidationAmount, minCollateralAmount, ok := principalService.CalculateLiquidationData(userSC, assetService, spotPrices); ok {
 		t.Log("liq", liquidationAmount, minCollateralAmount)
 		liqBody := &transaction.LiquidationBaseData{
 			BorrowerAddress:     w.WalletAddress(),
@@ -144,25 +129,27 @@ func TestWallet_SendWithdraw(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = transaction.NewWallet(cfg, liqW, transaction.NewBuilder(cfg)).SendLiquidation(context.Background(), &transaction.LiquidationParameters{
-			LiquidationBaseData: liqBody,
-			IncludeUserCode:     true,
-			PriceData:           prices.Data(),
-		}, true)
+		err = transaction.NewWallet(cfg, liqW, transaction.NewBuilder(cfg)).SendLiquidation(ctx,
+			transaction.NewLiquidationParameters(liqBody, spotPrices.Data()).SetIncludeUserCode(true), true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return
 	}
 
-	amount := principalService.CalculateMaximumWithdrawAmount(userSC, assetService, prices, config.TON.ID())
+	// withdrawals are checked against TWAP prices, which are not required without a debt
+	prices, err := priceService.GetPricesForSupplyWithdraw(ctx, userSC.Principals(), nil, gram, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	amount := principalService.CalculateMaximumWithdrawAmount(userSC, assetService, prices, gram.String())
 	t.Log("withdraw", amount)
 
-	err = transactionService.SendWithdraw(context.Background(), &transaction.WithdrawParameters{
-		Asset:           config.TON.Sha256Hash(),
-		Amount:          amount,
-		PriceData:       prices.Data(),
-		IncludeUserCode: true,
+	err = transactionService.SendWithdraw(ctx, &transaction.WithdrawParameters{
+		Options:   transaction.Options{IncludeUserCode: true},
+		Asset:     gram,
+		Amount:    amount,
+		PriceData: prices.Data(),
 	}, true)
 	if err != nil {
 		t.Fatal(err)

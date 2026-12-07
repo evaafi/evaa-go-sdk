@@ -11,8 +11,14 @@ import (
 	"github.com/evaafi/evaa-go-sdk/config"
 )
 
+var (
+	ErrUnknownAsset        = errors.New("unknown asset")
+	ErrInvalidSubaccountID = fmt.Errorf("subaccount id must be between %d and %d", -config.MaxSubaccountID, config.MaxSubaccountID)
+)
+
 type Builder interface {
 	CreateSupplyBody(data *SupplyParameters, myAddress *address.Address) (*cell.Cell, error)
+	CreateSupplyWithdrawBody(data *SupplyWithdrawParameters, myAddress *address.Address) (*cell.Cell, error)
 	CreateWithdrawBody(data *WithdrawParameters, myAddress *address.Address) (*cell.Cell, error)
 	CreateLiquidationBody(data *LiquidationParameters, myAddress *address.Address) (*cell.Cell, error)
 }
@@ -25,125 +31,191 @@ func NewBuilder(config *config.Config) Builder {
 	return &builder{config: config}
 }
 
+// Options are the parameters shared by all the operations
+type Options struct {
+	QueryID         uint64
+	IncludeUserCode bool
+	// Payload is forwarded with the assets sent by the operation
+	Payload      *cell.Cell
+	SubaccountID int
+	// CustomPayloadSaturation makes the contract add the missing value to forward the payload
+	CustomPayloadSaturation bool
+	// ResponseAddress receives the excess of a jetton transfer, the sender by default
+	ResponseAddress *address.Address
+	// ForwardAmount is the value forwarded to the master with jettons
+	ForwardAmount *big.Int
+}
+
+func (o *Options) payload() *cell.Cell {
+	if o.Payload == nil {
+		return cell.BeginCell().EndCell()
+	}
+	return o.Payload
+}
+
 type SupplyParameters struct {
-	Asset            *big.Int
-	QueryID          uint64
-	IncludeUserCode  bool
-	Amount           *big.Int
-	AmountToTransfer *big.Int
-	Payload          *cell.Cell
-	ResponseAddress  *address.Address
-	ForwardAmount    *big.Int
+	Options
+	Asset  *big.Int
+	Amount *big.Int
+	// ReturnRepayRemainings makes the contract return the part of the amount exceeding the repaid debt
+	ReturnRepayRemainings bool
+	// CustomPayloadRecipient is the address the payload is forwarded to
+	CustomPayloadRecipient *address.Address
 }
 
 func (s *builder) CreateSupplyBody(data *SupplyParameters, myAddress *address.Address) (*cell.Cell, error) {
-	assetData, ok := s.config.Assets[data.Asset.String()]
-	if !ok {
-		return nil, errors.New("unknown asset")
+	asset, err := s.asset(data.Asset, &data.Options)
+	if err != nil {
+		return nil, err
 	}
-	includeUserCode := int64(-1)
-	if !data.IncludeUserCode {
-		includeUserCode = 0
-	}
-	payload := data.Payload
-	if payload == nil {
-		payload = cell.BeginCell().EndCell()
+	if err = checkAmount(data.Amount, asset.IsGram()); err != nil {
+		return nil, fmt.Errorf("wrong amount value: %w", err)
 	}
 
-	if data.Amount == nil {
-		return nil, fmt.Errorf("wrong amount value")
+	body := cell.BeginCell().MustStoreUInt(config.OpcodeSupply, 32)
+	if asset.IsGram() {
+		body.MustStoreUInt(data.QueryID, 64)
+	}
+	body.MustStoreInt(flag(data.IncludeUserCode), 2)
+	if asset.IsGram() {
+		body.MustStoreBigUInt(data.Amount, 64)
+	}
+	body.MustStoreAddr(myAddress).
+		MustStoreRef(data.payload()).
+		MustStoreInt(int64(data.SubaccountID), 16).
+		MustStoreInt(flag(data.ReturnRepayRemainings), 2).
+		MustStoreAddr(data.CustomPayloadRecipient).
+		MustStoreInt(flag(data.CustomPayloadSaturation), 2)
+
+	if asset.IsGram() {
+		return body.EndCell(), nil
+	}
+	return s.jettonTransfer(&data.Options, data.Amount, config.FeeSupply, myAddress, body.EndCell()), nil
+}
+
+// SupplyWithdrawParameters describes an atomic supply and withdrawal, any of the amounts may be zero
+type SupplyWithdrawParameters struct {
+	Options
+	SupplyAsset    *big.Int
+	SupplyAmount   *big.Int
+	WithdrawAsset  *big.Int
+	WithdrawAmount *big.Int
+	// WithdrawRecipient receives the withdrawn asset, the sender by default
+	WithdrawRecipient *address.Address
+	// TonForRepayRemainings is the value attached to the returned repay remainings
+	TonForRepayRemainings *big.Int
+	ReturnRepayRemainings bool
+	// PriceData of the classic oracles, may be omitted when the operation requires no prices
+	PriceData *cell.Cell
+	// Pyth price data of pyth pools, may be omitted when the operation requires no prices
+	Pyth *PythParameters
+}
+
+func (s *builder) CreateSupplyWithdrawBody(data *SupplyWithdrawParameters, myAddress *address.Address) (*cell.Cell, error) {
+	asset, err := s.asset(data.SupplyAsset, &data.Options)
+	if err != nil {
+		return nil, err
+	}
+	if data.SupplyAmount == nil {
+		data.SupplyAmount = new(big.Int)
+	}
+	if err = checkAmount(data.SupplyAmount, asset.IsGram()); err != nil {
+		return nil, fmt.Errorf("wrong supplyAmount value: %w", err)
+	}
+	if data.WithdrawAsset == nil {
+		return nil, ErrUnknownAsset
+	}
+	if data.WithdrawAmount == nil {
+		data.WithdrawAmount = new(big.Int)
+	}
+	if err = checkAmount(data.WithdrawAmount, true); err != nil {
+		return nil, fmt.Errorf("wrong withdrawAmount value: %w", err)
+	}
+	if data.TonForRepayRemainings == nil {
+		data.TonForRepayRemainings = new(big.Int)
+	}
+	if err = checkAmount(data.TonForRepayRemainings, true); err != nil {
+		return nil, fmt.Errorf("wrong tonForRepayRemainings value: %w", err)
+	}
+	withdrawRecipient := data.WithdrawRecipient
+	if withdrawRecipient == nil {
+		withdrawRecipient = myAddress
 	}
 
-	if data.AmountToTransfer == nil {
-		data.AmountToTransfer = big.NewInt(0)
+	supplyData := cell.BeginCell()
+	if asset.IsGram() {
+		supplyData.MustStoreBigUInt(data.SupplyAmount, 64)
 	}
-	if !data.AmountToTransfer.IsUint64() {
-		return nil, fmt.Errorf("wrong amountToTransfer value")
+	withdrawData := cell.BeginCell().
+		MustStoreBigUInt(data.WithdrawAmount, 64).
+		MustStoreBigUInt(data.WithdrawAsset, 256).
+		MustStoreAddr(withdrawRecipient)
+	generalData := cell.BeginCell().MustStoreInt(flag(data.IncludeUserCode), 2)
+	if s.config.Pyth != nil {
+		generalData.MustStoreDict(data.Pyth.refTokens())
+	} else {
+		generalData.MustStoreMaybeRef(data.PriceData)
 	}
+	generalData.MustStoreBigUInt(data.TonForRepayRemainings, 64).
+		MustStoreRef(data.payload()).
+		MustStoreInt(int64(data.SubaccountID), 16).
+		MustStoreInt(flag(data.ReturnRepayRemainings), 2).
+		MustStoreInt(flag(data.CustomPayloadSaturation), 2)
+	operation := cell.BeginCell().
+		MustStoreRef(supplyData.EndCell()).
+		MustStoreRef(withdrawData.EndCell()).
+		MustStoreRef(generalData.EndCell())
 
-	if assetData.JettonMasterAddress == nil {
-		if !data.Amount.IsUint64() {
-			return nil, fmt.Errorf("wrong amount value")
+	if s.config.Pyth != nil && data.Pyth != nil {
+		opcode := uint64(config.OpcodeSupplyWithdraw)
+		if !asset.IsGram() {
+			opcode = config.OpcodeSupplyWithdrawJetton
 		}
-		return cell.BeginCell().
-			MustStoreUInt(config.OpcodeSupply, 32).
-			MustStoreUInt(data.QueryID, 64).
-			MustStoreInt(includeUserCode, 2).
-			MustStoreBigUInt(data.Amount, 64).
-			MustStoreAddr(myAddress).
-			MustStoreBigUInt(data.AmountToTransfer, 64).
-			MustStoreRef(payload).
-			EndCell(), nil
+		return s.pythOperation(&data.Options, data.Pyth, opcode, asset, data.SupplyAmount, config.FeeSupplyWithdraw, myAddress, operation.EndCell())
 	}
-	responseAddress := data.ResponseAddress
-	if responseAddress == nil {
-		responseAddress = myAddress
+
+	opcode, forwardAmount := uint64(config.OpcodeSupplyWithdraw), int64(config.FeeSupplyWithdraw)
+	if s.config.Pyth != nil {
+		opcode, forwardAmount = config.OpcodeSupplyWithdrawNoPrices, config.FeeSupplyWithdraw+config.FeeJettonFWD
+	} else if data.PriceData == nil {
+		opcode = config.OpcodeSupplyWithdrawNoPrices
 	}
-	forwardAmount := data.ForwardAmount
-	if forwardAmount == nil {
-		forwardAmount = big.NewInt(config.FeeSupplyJettonFWD)
+	body := cell.BeginCell().MustStoreUInt(opcode, 32)
+	if asset.IsGram() {
+		return body.MustStoreUInt(data.QueryID, 64).MustStoreBuilder(operation).EndCell(), nil
 	}
-	return cell.BeginCell().
-		MustStoreUInt(config.OpcodeJettonTransfer, 32).
-		MustStoreUInt(data.QueryID, 64).
-		MustStoreBigCoins(data.Amount).
-		MustStoreAddr(s.config.MasterAddress).
-		MustStoreAddr(responseAddress).
-		MustStoreBoolBit(false).
-		MustStoreBigCoins(forwardAmount).
-		MustStoreBoolBit(true).
-		MustStoreRef(cell.BeginCell().
-			MustStoreUInt(config.OpcodeSupply, 32).
-			MustStoreInt(includeUserCode, 2).
-			MustStoreAddr(myAddress).
-			MustStoreBigUInt(data.AmountToTransfer, 64).
-			MustStoreRef(payload).
-			EndCell()).
-		EndCell(), nil
+	return s.jettonTransfer(&data.Options, data.SupplyAmount, forwardAmount, myAddress, body.MustStoreBuilder(operation).EndCell()), nil
 }
 
 type WithdrawParameters struct {
-	QueryID          uint64
-	Asset            *big.Int
-	Amount           *big.Int
-	IncludeUserCode  bool
-	AmountToTransfer *big.Int
-	Payload          *cell.Cell
-	PriceData        *cell.Cell
+	Options
+	Asset  *big.Int
+	Amount *big.Int
+	// Recipient receives the withdrawn asset, the sender by default
+	Recipient             *address.Address
+	ReturnRepayRemainings bool
+	// PriceData of the classic oracles, may be omitted when the operation requires no prices
+	PriceData *cell.Cell
+	// Pyth price data of pyth pools, may be omitted when the operation requires no prices
+	Pyth *PythParameters
 }
 
+// CreateWithdrawBody creates a supply-withdraw message which supplies nothing
 func (s *builder) CreateWithdrawBody(data *WithdrawParameters, myAddress *address.Address) (*cell.Cell, error) {
-	includeUserCode := int64(-1)
-	if !data.IncludeUserCode {
-		includeUserCode = 0
+	return s.CreateSupplyWithdrawBody(data.supplyWithdraw(), myAddress)
+}
+
+func (w *WithdrawParameters) supplyWithdraw() *SupplyWithdrawParameters {
+	return &SupplyWithdrawParameters{
+		Options:               w.Options,
+		SupplyAsset:           config.GRAM.Sha256Hash(),
+		WithdrawAsset:         w.Asset,
+		WithdrawAmount:        w.Amount,
+		WithdrawRecipient:     w.Recipient,
+		ReturnRepayRemainings: w.ReturnRepayRemainings,
+		PriceData:             w.PriceData,
+		Pyth:                  w.Pyth,
 	}
-	payload := data.Payload
-	if payload == nil {
-		payload = cell.BeginCell().EndCell()
-	}
-	if data.Amount == nil || !data.Amount.IsUint64() {
-		return nil, fmt.Errorf("wrong amount value")
-	}
-	if data.AmountToTransfer == nil {
-		data.AmountToTransfer = big.NewInt(0)
-	}
-	if !data.AmountToTransfer.IsUint64() {
-		return nil, fmt.Errorf("wrong amountToTransfer value")
-	}
-	if data.PriceData == nil {
-		return nil, fmt.Errorf("wrong priceData value")
-	}
-	return cell.BeginCell().
-		MustStoreUInt(config.OpcodeWithdraw, 32).
-		MustStoreUInt(data.QueryID, 64).
-		MustStoreBigUInt(data.Asset, 256).
-		MustStoreBigUInt(data.Amount, 64).
-		MustStoreAddr(myAddress).
-		MustStoreInt(includeUserCode, 2).
-		MustStoreBigUInt(data.AmountToTransfer, 64).
-		MustStoreRef(payload).
-		MustStoreRef(data.PriceData).
-		EndCell(), nil
 }
 
 type LiquidationBaseData struct {
@@ -155,14 +227,14 @@ type LiquidationBaseData struct {
 }
 
 type LiquidationParameters struct {
+	Options
 	*LiquidationBaseData
-	PriceData            *cell.Cell
-	QueryID              uint64
-	ResponseAddress      *address.Address
-	IncludeUserCode      bool
-	Payload              *cell.Cell
-	PayloadForwardAmount *big.Int
-	ForwardAmount        *big.Int
+	// CustomPayloadRecipient is the address the payload is forwarded to
+	CustomPayloadRecipient *address.Address
+	// PriceData of the classic oracles
+	PriceData *cell.Cell
+	// Pyth price data of pyth pools
+	Pyth *PythParameters
 }
 
 func NewLiquidationParameters(liquidationBaseData *LiquidationBaseData, priceData *cell.Cell) *LiquidationParameters {
@@ -184,81 +256,134 @@ func (l *LiquidationParameters) SetForwardAmount(forwardAmount *big.Int) *Liquid
 	l.ForwardAmount = forwardAmount
 	return l
 }
-func (l *LiquidationParameters) SetPayload(payload *cell.Cell, payloadForwardAmount *big.Int) *LiquidationParameters {
-	l.Payload = payload
-	l.PayloadForwardAmount = payloadForwardAmount
+func (l *LiquidationParameters) SetSubaccountID(subaccountID int) *LiquidationParameters {
+	l.SubaccountID = subaccountID
+	return l
+}
+func (l *LiquidationParameters) SetPayload(payload *cell.Cell, recipient *address.Address, saturation bool) *LiquidationParameters {
+	l.Payload, l.CustomPayloadRecipient, l.CustomPayloadSaturation = payload, recipient, saturation
+	return l
+}
+func (l *LiquidationParameters) SetPyth(pyth *PythParameters) *LiquidationParameters {
+	l.Pyth = pyth
 	return l
 }
 
 func (s *builder) CreateLiquidationBody(data *LiquidationParameters, myAddress *address.Address) (*cell.Cell, error) {
-	assetData, ok := s.config.Assets[data.LoanAsset.String()]
+	if data.LiquidationBaseData == nil {
+		return nil, errors.New("wrong liquidationBaseData value")
+	}
+	asset, err := s.asset(data.LoanAsset, &data.Options)
+	if err != nil {
+		return nil, err
+	}
+	if data.CollateralAsset == nil {
+		return nil, ErrUnknownAsset
+	}
+	if err = checkAmount(data.MinCollateralAmount, true); err != nil {
+		return nil, fmt.Errorf("wrong minCollateralAmount value: %w", err)
+	}
+	if err = checkAmount(data.LiquidationAmount, asset.IsGram()); err != nil {
+		return nil, fmt.Errorf("wrong liquidationAmount value: %w", err)
+	}
+	if pyth := s.config.Pyth != nil; pyth && data.Pyth == nil || !pyth && data.PriceData == nil {
+		return nil, errors.New("wrong priceData value")
+	}
+
+	liquidationAmount := new(big.Int)
+	if asset.IsGram() {
+		liquidationAmount = data.LiquidationAmount
+	}
+	operation := cell.BeginCell().
+		MustStoreAddr(data.BorrowerAddress).
+		MustStoreBigUInt(data.CollateralAsset, 256).
+		MustStoreBigUInt(data.MinCollateralAmount, 64).
+		MustStoreInt(flag(data.IncludeUserCode), 2).
+		MustStoreBigUInt(liquidationAmount, 64)
+	inner := cell.BeginCell().
+		MustStoreRef(data.payload()).
+		MustStoreInt(int64(data.SubaccountID), 16).
+		MustStoreAddr(data.CustomPayloadRecipient).
+		MustStoreInt(flag(data.CustomPayloadSaturation), 2).
+		EndCell()
+
+	if s.config.Pyth != nil {
+		operation.MustStoreDict(data.Pyth.refTokens()).MustStoreRef(inner)
+		return s.pythOperation(&data.Options, data.Pyth, config.OpcodeLiquidate, asset, data.LiquidationAmount, config.FeeLiquidationJettonFWD, myAddress, operation.EndCell())
+	}
+
+	operation.MustStoreRef(inner).MustStoreRef(data.PriceData)
+	body := cell.BeginCell().MustStoreUInt(config.OpcodeLiquidate, 32)
+	if asset.IsGram() {
+		return body.MustStoreUInt(data.QueryID, 64).MustStoreBuilder(operation).EndCell(), nil
+	}
+	return s.jettonTransfer(&data.Options, data.LiquidationAmount, config.FeeLiquidationJettonFWD, myAddress, body.MustStoreBuilder(operation).EndCell()), nil
+}
+
+var gram = &config.AssetConfig{Name: config.GRAM, ID: config.GRAM.Sha256Hash(), Decimals: 9}
+
+func isGram(id *big.Int) bool {
+	return id != nil && id.Cmp(gram.ID) == 0
+}
+
+// asset returns the asset sent by an operation and validates the common options.
+// The native asset is accepted even by pools not listing it, since an empty supply of it is a plain withdrawal.
+func (s *builder) asset(id *big.Int, options *Options) (*config.AssetConfig, error) {
+	if !config.IsValidSubaccountID(options.SubaccountID) {
+		return nil, ErrInvalidSubaccountID
+	}
+	if isGram(id) {
+		return gram, nil
+	}
+	if id == nil {
+		return nil, ErrUnknownAsset
+	}
+	asset, ok := s.config.Assets[id.String()]
 	if !ok {
-		return nil, errors.New("unknown asset")
+		return nil, ErrUnknownAsset
 	}
-	payload := cell.BeginCell().MustStoreUInt(0, 64).MustStoreRef(cell.BeginCell().EndCell()).EndCell()
-	if data.Payload != nil && data.PayloadForwardAmount.Sign() == 1 {
-		if !data.PayloadForwardAmount.IsUint64() {
-			return nil, fmt.Errorf("wrong payloadForwardAmount value")
-		}
-		payload = cell.BeginCell().MustStoreBigUInt(data.PayloadForwardAmount, 64).MustStoreRef(data.Payload).EndCell()
-	}
-	includeUserCode := int64(-1)
-	if !data.IncludeUserCode {
-		includeUserCode = 0
-	}
-	if data.MinCollateralAmount == nil {
-		return nil, fmt.Errorf("wrong minCollateralAmount value")
-	}
-	if data.LiquidationAmount == nil || !data.LiquidationAmount.IsUint64() {
-		return nil, fmt.Errorf("wrong liquidationAmount value")
-	}
-	if data.PriceData == nil {
-		return nil, fmt.Errorf("wrong priceData value")
-	}
-	if assetData.JettonMasterAddress == nil {
-		if !data.MinCollateralAmount.IsUint64() {
-			return nil, fmt.Errorf("wrong amount value")
-		}
-		return cell.BeginCell().
-			MustStoreUInt(config.OpcodeLiquidate, 32).
-			MustStoreUInt(data.QueryID, 64).
-			MustStoreAddr(data.BorrowerAddress).
-			MustStoreAddr(myAddress).
-			MustStoreBigUInt(data.CollateralAsset, 256).
-			MustStoreBigUInt(data.MinCollateralAmount, 64).
-			MustStoreInt(includeUserCode, 2).
-			MustStoreBigUInt(data.LiquidationAmount, 64).
-			MustStoreRef(payload).
-			MustStoreRef(data.PriceData).
-			EndCell(), nil
-	}
-	responseAddress := data.ResponseAddress
+	return asset, nil
+}
+
+// jettonTransfer wraps the message to the master into a transfer of jettons to it
+func (s *builder) jettonTransfer(options *Options, amount *big.Int, forwardAmount int64, myAddress *address.Address, message *cell.Cell) *cell.Cell {
+	responseAddress := options.ResponseAddress
 	if responseAddress == nil {
 		responseAddress = myAddress
 	}
-	forwardAmount := data.ForwardAmount
-	if forwardAmount == nil {
-		forwardAmount = big.NewInt(config.FeeLiquidationJettonFWD)
-	}
 	return cell.BeginCell().
 		MustStoreUInt(config.OpcodeJettonTransfer, 32).
-		MustStoreUInt(data.QueryID, 64).
-		MustStoreBigCoins(data.LiquidationAmount).
+		MustStoreUInt(options.QueryID, 64).
+		MustStoreBigCoins(amount).
 		MustStoreAddr(s.config.MasterAddress).
 		MustStoreAddr(responseAddress).
 		MustStoreBoolBit(false).
-		MustStoreBigCoins(forwardAmount).
+		MustStoreBigCoins(forwardValue(options, forwardAmount)).
 		MustStoreBoolBit(true).
-		MustStoreRef(cell.BeginCell().
-			MustStoreUInt(config.OpcodeLiquidate, 32).
-			MustStoreAddr(data.BorrowerAddress).
-			MustStoreAddr(myAddress).
-			MustStoreBigUInt(data.CollateralAsset, 256).
-			MustStoreBigUInt(data.MinCollateralAmount, 64).
-			MustStoreInt(includeUserCode, 2).
-			MustStoreUInt(0, 64).
-			MustStoreRef(payload).
-			MustStoreRef(data.PriceData).
-			EndCell()).
-		EndCell(), nil
+		MustStoreRef(message).
+		EndCell()
+}
+
+func forwardValue(options *Options, forwardAmount int64) *big.Int {
+	if options.ForwardAmount != nil {
+		return options.ForwardAmount
+	}
+	return big.NewInt(forwardAmount)
+}
+
+func checkAmount(amount *big.Int, uint64Only bool) error {
+	if amount == nil || amount.Sign() < 0 {
+		return errors.New("amount must not be negative")
+	}
+	if uint64Only && !amount.IsUint64() {
+		return errors.New("amount overflows 64 bits")
+	}
+	return nil
+}
+
+func flag(b bool) int64 {
+	if b {
+		return -1
+	}
+	return 0
 }

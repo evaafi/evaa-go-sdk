@@ -2,15 +2,18 @@ package asset
 
 import (
 	"fmt"
-	"github.com/evaafi/evaa-go-sdk/config"
-	"github.com/xssnick/tonutils-go/tvm/cell"
 	"maps"
 	"math/big"
 	"sync"
 	"time"
+
+	"github.com/xssnick/tonutils-go/tvm/cell"
+
+	"github.com/evaafi/evaa-go-sdk/config"
 )
 
 type Parser struct {
+	pool *config.Config
 	keys map[string]*big.Int
 
 	mtx    sync.RWMutex
@@ -23,7 +26,7 @@ func NewParser(config *config.Config) *Parser {
 	for _, asset := range config.Assets {
 		keys[asset.ID.String()] = asset.ID
 	}
-	return &Parser{keys: keys}
+	return &Parser{pool: config, keys: keys}
 }
 
 func (p *Parser) Assets() map[string]*big.Int {
@@ -111,6 +114,7 @@ func (p *Parser) UpdateCurrentRates(forward int64) *Parser {
 	}
 
 	return &Parser{
+		pool:   p.pool,
 		keys:   p.keys,
 		config: p.config,
 		data:   data,
@@ -126,43 +130,71 @@ func (p *Parser) CalculateCurrentRates(asset string) (*Data, *big.Int, *big.Int)
 
 func (p *Parser) calculateCurrentRates(asset string, ts int64) (_ *Data, supplyInterest, borrowInterest *big.Int) {
 	assetData := p.data[asset]
-	timeElapsed := ts - assetData.LastAccrual.Int64()
-	if timeElapsed <= 0 {
-		return assetData, big.NewInt(0), big.NewInt(0)
-	}
-	totalSupply := mulDiv(assetData.SRate, assetData.TotalSupply, big.NewInt(1e12))
-	totalBorrow := mulDiv(assetData.BRate, assetData.TotalBorrow, big.NewInt(1e12))
+	supplyInterest, borrowInterest = interest(assetData.PresentSupply(), assetData.PresentBorrow(), p.config[asset])
 
-	utilization := new(big.Int)
-	if totalSupply.Sign() != 0 {
-		utilization = mulDiv(totalBorrow, big.NewInt(1e12), totalSupply)
+	timeElapsed := big.NewInt(ts - assetData.LastAccrual.Int64())
+	if timeElapsed.Sign() <= 0 {
+		return assetData, supplyInterest, borrowInterest
 	}
 
-	assetConfig := p.config[asset]
-
-	if utilization.Cmp(assetConfig.TargetUtilization) != 1 {
-		borrowInterest = new(big.Int).Add(assetConfig.BaseBorrowRate,
-			mulDiv(assetConfig.BorrowRateSlopeLow, utilization, big.NewInt(1e12)))
-	} else {
-		borrowInterest = new(big.Int).Add(assetConfig.BaseBorrowRate, new(big.Int).Add(
-			mulDiv(assetConfig.BorrowRateSlopeLow, assetConfig.TargetUtilization, big.NewInt(1e12)),
-			mulDiv(assetConfig.BorrowRateSlopeHigh, new(big.Int).Sub(utilization, assetConfig.TargetUtilization), big.NewInt(1e12)),
-		))
-	}
-	supplyInterest = mulDiv(mulDiv(borrowInterest, utilization, big.NewInt(1e12)),
-		new(big.Int).Sub(big.NewInt(10_000), assetConfig.ReserveFactor), big.NewInt(10_000))
-
-	timeElapsedBigInt := big.NewInt(timeElapsed)
-
-	return &Data{
-		SRate:       new(big.Int).Add(assetData.SRate, mulDiv(assetData.SRate, new(big.Int).Mul(supplyInterest, timeElapsedBigInt), big.NewInt(1e12))),
-		BRate:       new(big.Int).Add(assetData.BRate, mulDiv(assetData.BRate, new(big.Int).Mul(borrowInterest, timeElapsedBigInt), big.NewInt(1e12))),
-		TotalSupply: assetData.TotalSupply,
-		TotalBorrow: assetData.TotalBorrow,
-		LastAccrual: big.NewInt(ts),
-	}, supplyInterest, borrowInterest
+	data := *assetData
+	data.SRate = new(big.Int).Add(assetData.SRate, mulDiv(assetData.SRate, new(big.Int).Mul(supplyInterest, timeElapsed), big.NewInt(config.FactorScale)))
+	data.BRate = new(big.Int).Add(assetData.BRate, mulDiv(assetData.BRate, new(big.Int).Mul(borrowInterest, timeElapsed), big.NewInt(config.FactorScale)))
+	data.LastAccrual = big.NewInt(ts)
+	return &data, supplyInterest, borrowInterest
 }
 
+// interest calculates supply and borrow interest rates per second for the totals with the accrued interest
+func interest(totalSupply, totalBorrow *big.Int, assetConfig *Config) (supplyInterest, borrowInterest *big.Int) {
+	factorScale := big.NewInt(config.FactorScale)
+	utilization := new(big.Int)
+	if totalSupply.Sign() != 0 {
+		utilization = mulDiv(totalBorrow, factorScale, totalSupply)
+	}
+
+	borrowInterest = new(big.Int).Set(assetConfig.BaseBorrowRate)
+	if utilization.Cmp(assetConfig.TargetUtilization) <= 0 {
+		borrowInterest.Add(borrowInterest, mulDiv(assetConfig.BorrowRateSlopeLow, utilization, factorScale))
+	} else {
+		borrowInterest.Add(borrowInterest, mulDiv(assetConfig.BorrowRateSlopeLow, assetConfig.TargetUtilization, factorScale))
+		borrowInterest.Add(borrowInterest, mulDiv(assetConfig.BorrowRateSlopeHigh, new(big.Int).Sub(utilization, assetConfig.TargetUtilization), factorScale))
+	}
+	supplyInterest = mulDiv(mulDiv(borrowInterest, utilization, factorScale),
+		new(big.Int).Sub(big.NewInt(config.AssetReserveFactorScale), assetConfig.ReserveFactor), big.NewInt(config.AssetReserveFactorScale))
+	return supplyInterest, borrowInterest
+}
+
+// BalanceChange is a kind of user action changing the totals of an asset
+type BalanceChange int
+
+const (
+	Borrow BalanceChange = iota
+	Repay
+	Supply
+	Withdraw
+)
+
+// PredictInterest predicts supply and borrow interest rates per second after the action with the amount of the asset
+func (p *Parser) PredictInterest(asset string, change BalanceChange, amount *big.Int) (supplyInterest, borrowInterest *big.Int) {
+	p.mtx.RLock()
+	defer p.mtx.RUnlock()
+
+	assetData := p.data[asset]
+	totalSupply, totalBorrow := assetData.PresentSupply(), assetData.PresentBorrow()
+	switch change {
+	case Borrow:
+		totalBorrow.Add(totalBorrow, amount)
+	case Repay:
+		totalBorrow.Sub(totalBorrow, amount)
+	case Supply:
+		totalSupply.Add(totalSupply, amount)
+	case Withdraw:
+		totalSupply.Sub(totalSupply, amount)
+	}
+	return interest(totalSupply, totalBorrow, p.config[asset])
+}
+
+// mulDiv calculates x*y/z truncated toward zero
 func mulDiv(x, y, z *big.Int) *big.Int {
-	return new(big.Int).Div(new(big.Int).Mul(x, y), z)
+	return new(big.Int).Quo(new(big.Int).Mul(x, y), z)
 }

@@ -1,15 +1,13 @@
 module github.com/evaafi/evaa-go-sdk
 
-go 1.23.0
+go 1.26.0
+
+require github.com/xssnick/tonutils-go v1.19.0
 
 require (
-	github.com/xssnick/tonutils-go v1.10.2
-	golang.org/x/sync v0.8.0
-)
-
-require (
-	github.com/oasisprotocol/curve25519-voi v0.0.0-20230904125328-1f23a7beb09a // indirect
-	github.com/sigurn/crc16 v0.0.0-20240131213347-83fcde1e29d1 // indirect
-	golang.org/x/crypto v0.28.0 // indirect
-	golang.org/x/sys v0.26.0 // indirect
+	filippo.io/edwards25519 v1.2.0 // indirect
+	github.com/pierrec/lz4/v4 v4.1.28 // indirect
+	golang.org/x/crypto v0.57.0 // indirect
+	golang.org/x/net v0.59.0 // indirect
+	golang.org/x/sys v0.48.0 // indirect
 )

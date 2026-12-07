@@ -2,8 +2,12 @@ package principal
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"math/big"
+	"os"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/xssnick/tonutils-go/address"
@@ -21,6 +25,77 @@ func TestCalculateUserSCAddress(t *testing.T) {
 	}
 	if userSCAddress.String() != "EQBHgCET1SV9Y2_dbnJBDczB4eIUvelocCsuQf3tAelZCniF" {
 		t.Errorf("userSCAddress want %s, got %s", "EQBHgCET1SV9Y2_dbnJBDczB4eIUvelocCsuQf3tAelZCniF", userSCAddress.String())
+	}
+}
+
+// TestCalculateUserSCAddress_subaccounts compares addresses of subaccounts with the ones calculated by @evaafi/sdk 1.0.2
+func TestCalculateUserSCAddress_subaccounts(t *testing.T) {
+	var want struct {
+		UserContracts map[string]string `json:"userContracts"`
+	}
+	raw, err := os.ReadFile("../config/testdata/addresses.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+
+	user := address.MustParseAddr("EQBOq441r0EiLi1VXlH_-ez9piPIe_4Kyzk5zNk04jTgfiIH")
+	services := map[string]*Service{
+		"main":   NewService(config.GetMainMainnetConfig()),
+		"stable": NewService(config.GetStableMainnetConfig()),
+		"pyth":   NewService(config.GetPythTobMainnetConfig()),
+	}
+	for key, wantAddress := range want.UserContracts {
+		pool, id, _ := strings.Cut(key, ":")
+		subaccountID, _ := strconv.Atoi(id)
+		userSCAddress, err := services[pool].CalculateUserSCAddress(user, subaccountID)
+		if err != nil {
+			t.Fatalf("%s: failed to CalculateUserSCAddress, err: %s", key, err)
+		}
+		if userSCAddress.String() != wantAddress {
+			t.Errorf("%s: userSCAddress want %s, got %s", key, wantAddress, userSCAddress)
+		}
+	}
+
+	if _, err = services["main"].CalculateUserSCAddress(user, -1<<15); err == nil {
+		t.Error("CalculateUserSCAddress of an invalid subaccount want error")
+	}
+}
+
+// TestUserSC_SetAccData_formats parses a storage of a just deployed contract and a storage with empty rewards
+func TestUserSC_SetAccData_formats(t *testing.T) {
+	masterAddress := address.MustParseAddr("EQC8rUZqR_pWV1BylWUlPNBzyiTYVoBEmQkMIQDZXICfnuRr")
+	userAddress := address.MustParseAddr("UQBlB6eFlc-to_YqCabuBtSWFyY8uYm7Y6G39ADdiKvzi389")
+	principals := cell.NewDict(256)
+	if err := principals.SetIntKey(config.GRAM.Sha256Hash(), cell.BeginCell().MustStoreInt(-42, 64).EndCell()); err != nil {
+		t.Fatal(err)
+	}
+	storage := func() *cell.Builder {
+		return cell.BeginCell().MustStoreCoins(11).MustStoreAddr(masterAddress).MustStoreAddr(userAddress).MustStoreDict(principals).MustStoreInt(0, 64)
+	}
+
+	for name, data := range map[string]*cell.Cell{
+		"init":          storage().EndCell(),
+		"empty rewards": storage().MustStoreDict(cell.NewDict(256)).MustStoreMaybeRef(nil).MustStoreMaybeRef(nil).EndCell(),
+		"backup":        storage().MustStoreDict(principals).MustStoreMaybeRef(nil).MustStoreMaybeRef(cell.BeginCell().EndCell()).EndCell(),
+		"legacy":        storage().MustStoreUInt(1, 64).MustStoreUInt(2, 64).MustStoreUInt(3, 32).MustStoreRef(cell.BeginCell().EndCell()).EndCell(),
+	} {
+		user := NewUserSC(nil)
+		if _, err := user.SetAccData(data); err != nil {
+			t.Fatalf("%s: failed to SetAccData, err: %s", name, err)
+		}
+		if user.CodeVersion() != 11 || !user.MasterAddress().Equals(masterAddress) || !user.UserAddress().Equals(userAddress) ||
+			user.Principal(config.GRAM.ID()).Int64() != -42 || user.CheckNotInDebtAtAll() {
+			t.Errorf("%s: got %+v", name, user)
+		}
+		if got := user.Rewards().IsEmpty(); got != (name != "backup") {
+			t.Errorf("%s: empty rewards want %v, got %v", name, name != "backup", got)
+		}
+		if got := user.BackupCell2() != nil; got != (name == "backup") || user.BackupCell1() != nil {
+			t.Errorf("%s: backup cells got %v, %v", name, user.BackupCell1(), user.BackupCell2())
+		}
 	}
 }
 
@@ -102,8 +177,8 @@ func TestUserCS_SetData(t *testing.T) {
 	}
 	data := []any{
 		big.NewInt(6),
-		cell.BeginCell().MustStoreAddr(masterAddress).EndCell().BeginParse(),
-		cell.BeginCell().MustStoreAddr(userAddress).EndCell().BeginParse(),
+		cell.BeginCell().MustStoreAddr(masterAddress).EndCell().MustBeginParse(),
+		cell.BeginCell().MustStoreAddr(userAddress).EndCell().MustBeginParse(),
 		principals,
 		big.NewInt(0),
 		rewards,
