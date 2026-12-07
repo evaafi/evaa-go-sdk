@@ -4,10 +4,12 @@ import (
 	"maps"
 	"math/big"
 
-	"github.com/evaafi/evaa-go-sdk/asset"
 	"github.com/xssnick/tonutils-go/address"
 	"github.com/xssnick/tonutils-go/ton"
 	"github.com/xssnick/tonutils-go/tvm/cell"
+
+	"github.com/evaafi/evaa-go-sdk/asset"
+	"github.com/evaafi/evaa-go-sdk/config"
 )
 
 type UserSC struct {
@@ -97,7 +99,7 @@ func (u *UserSC) Balance(asset string, assetData *asset.Data, applyDust bool, as
 		balance.Mul(principal, assetData.BRate)
 	}
 
-	return new(big.Int).Div(balance, big.NewInt(1e12)) // FactorScale
+	return balance.Quo(balance, big.NewInt(config.FactorScale))
 }
 
 func (u *UserSC) ChangePrincipal(asset string, amount *big.Int) UserBalancer {
@@ -114,7 +116,10 @@ func (u *UserSC) ChangePrincipal(asset string, amount *big.Int) UserBalancer {
 }
 
 func (u *UserSC) SetAccData(userData *cell.Cell) (UserBalancer, error) {
-	userSlice := userData.BeginParse()
+	userSlice, err := userData.BeginParse()
+	if err != nil {
+		return nil, err
+	}
 	u.codeVersion = userSlice.MustLoadCoins()
 	u.masterAddress = userSlice.MustLoadAddr()
 	u.userAddress = userSlice.MustLoadAddr()
@@ -136,23 +141,26 @@ func (u *UserSC) SetAccData(userData *cell.Cell) (UserBalancer, error) {
 	}
 
 	u.userState = userSlice.MustLoadInt(64)
+	u.rewards = cell.NewDict(256)
 
-	// Deprecated?
-	//if (userData.bitsLeft > 32) {
-	//	trackingSupplyIndex = userData.loadUintBig(64);
-	//	trackingBorrowIndex = userData.loadUintBig(64);
-	//	dutchAuctionStart = userData.loadUint(32);
-	//	backupCell = loadMyRef(userSlice);
-	//} else {
-	u.rewards = userSlice.MustLoadDict(256)
-	if slice := userSlice.MustLoadMaybeRef(); slice != nil {
-		u.backupCell1 = slice.MustToCell()
+	switch bits, refs := userSlice.BitsLeft(), userSlice.RefsNum(); {
+	case bits >= 64+64+32 && refs >= 1:
+		// legacy format: tracking indexes, dutch auction start and a backup cell
+	case bits >= 3 && refs >= 1:
+		u.rewards = userSlice.MustLoadDict(256)
+		if userSlice.BitsLeft() >= 2 {
+			u.backupCell1 = mustLoadMaybeCell(userSlice)
+			u.backupCell2 = mustLoadMaybeCell(userSlice)
+		}
 	}
-	if slice := userSlice.MustLoadMaybeRef(); slice != nil {
-		u.backupCell2 = slice.MustToCell()
-	}
-	//}
 	return u, nil
+}
+
+func mustLoadMaybeCell(s *cell.Slice) *cell.Cell {
+	if ref := s.MustLoadMaybeRef(); ref != nil {
+		return ref.MustToCell()
+	}
+	return nil
 }
 
 func (u *UserSC) SetData(userData *ton.ExecutionResult) (UserBalancer, error) {
@@ -186,7 +194,6 @@ func (u *UserSC) SetData(userData *ton.ExecutionResult) (UserBalancer, error) {
 	if !userData.MustIsNil(7) {
 		u.backupCell2 = userData.MustCell(7)
 	}
-	//}
 	return u, nil
 }
 

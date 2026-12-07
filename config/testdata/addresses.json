@@ -1,0 +1,67 @@
+{
+  "jettonWallets": {
+    "mainnet:jUSDT": "EQCA6yCf5eN44_Gah1Raiam4qM_PJq1Jkt3xqqPSXmJT5QCh",
+    "mainnet:jUSDC": "EQAx9Kq8pKUNF35D8dXyhsuBPYAckAeWwjeRwNAanPgorKeq",
+    "mainnet:stTON": "EQCMfo-INjdKJeNaIFtBiipsq_bb4jFc3s-yHVECMxuAAGnE",
+    "mainnet:tsTON": "EQDryZZYKCTVc6rw5Y8oeplwIaNa9dgnZDhROjoJ5tFgA4GU",
+    "mainnet:USDT": "EQBQPGZeej45ZFS9YMDYQkzkv47kix-pSJkVHL0P5SpTTY9A",
+    "mainnet:TONUSDT_DEDUST": "EQCi17f778HJ0JBd4SWcZuwIxmosxRo-ozmgcOz1pli_RVj2",
+    "mainnet:TON_STORM": "EQA4sy_txmh92QVjRs7Y1GNaHE6vlDK7aknTSh3MjatHbIsG",
+    "mainnet:USDT_STORM": "EQDwky6BO3KFAqNj7YPti4-P8z-S1RRQ3tlQYsEOa6RuMGJE",
+    "mainnet:CATI": "EQAmH-4N0Zt0DePOktmJyxoHzsL54RtMnFTVTRpjSC0A8IZg",
+    "mainnet:DOGS": "EQCInKPBfBO1JUIOoHFZVEaogJsb82lkuyw5qpFHjmEGxkRD",
+    "mainnet:NOT": "EQDEs6dKk1mr8rNT70uzY3ql6-7aJRZkKRbYU7RbOV_X6m0O",
+    "mainnet:USDe": "EQBE9hjuvQ_lQzPF0VTPFrKR_EOMNZmurnyWwcvVsu_xqy-F",
+    "mainnet:tsUSDe": "EQCCFqn2LRu2fSP3BVsvdx10dFkHWvBBRY_GJT9upELbLutI",
+    "mainnet:PT_tsUSDe_01Sep2025": "EQBVwG4GH93BS6ZwsOIawg2FbmMSTZsN-EeiNziHBTWPzYwv",
+    "mainnet:PT_tsUSDe_18Dec2025": "EQBxZ2LirrDU2o3DpGQbMu9nC882wgsS-jvb9hSq3aPhVur-",
+    "mainnet:TONUSDT_STONFI": "EQD6mVZtTi71UPZTUGyNCo8yvW3TZKb6cf6fri3ElemhidOi",
+    "mainnet:STON": "EQATtjIYq7EvSeqwDDrTigMVd1CnBCdmvx2zqGX6htnphsc3",
+    "mainnet:EVAA": "EQCpbXHV0c1ccwduP8LBoV6EneodEWKtc_dilDEG4vSDtWCp",
+    "mainnet:TUSDT": "EQB4g4z66Wj1freb9PNVvyt9R6cYhwbl34RgIyMSFk58nom3",
+    "mainnet:TUSDe": "EQATXlu6l3Ba_Sggl-OMSsQgX9jqzzGf2_CquCVVC3_yg6-u",
+    "testnet:jUSDT": "EQAZShTPVpdQKojZctDI6p7NO7YxvcKDjT5NyRvtaYWPrdCf",
+    "testnet:jUSDC": "EQAZ6O5ygBO5kt3RB4YxXxmYyWBqTF-b0I-1UWc74h4V6RgD",
+    "testnet:stTON": "EQBnrWJXNQMuu-TJHKsOzRtz8b9WAebFs5cD29YFBRXMvI5H",
+    "testnet:tgBTC": "EQBZX0crSGahqM0KerOSm1ri7LYdSEbn286olYoBiisDqB7M",
+    "testnet:EUSDT": "EQAZShTPVpdQKojZctDI6p7NO7YxvcKDjT5NyRvtaYWPrdCf",
+    "testnet:EUSDC": "EQAZ6O5ygBO5kt3RB4YxXxmYyWBqTF-b0I-1UWc74h4V6RgD"
+  },
+  "userContracts": {
+    "main:0": "EQDWb_rYfiLD3RHb9zPC_Aqa6vcdeTQuiNr9A45zMmWsQQBF",
+    "main:1": "EQCCjfaw6tBBTH-F4Fc8uWMz2mFsZ9ypHTjHXFdsqIn4uC_A",
+    "main:-7": "EQAOlXR7UdWLrFyQgV_olNsGgRsOUyvxyr2n_DSUDUYHxsjW",
+    "main:32767": "EQBXijz58plNKXLNvKdIFEp31zht_UWodBK5Kdvih-pPNtl7",
+    "stable:0": "EQAF3ABu1qaaJDGpycAn5Z7fmUZRbFd-5fWd7HDKFOB2GToN",
+    "stable:1": "EQBCcAEO0eHzd3wyzwclMFy9_4lLoTtb0zZpmultCiewHzWQ",
+    "stable:-7": "EQCpv0NZpZlVeBNkt1wVxdKUiRlgnU7naR9ZRJe3Ye6N_h5X",
+    "stable:32767": "EQDboPeEWRGKAz1hqf46mjPFTDlKrHIepSGoQJKaZvDtP7PL",
+    "pyth:0": "EQDPuOOxNyeMRSuC3RRTZeYjJXXjjjzscJgH-zJgTICw4KiE",
+    "pyth:1": "EQAss5eFZyQE6gsYgAwnE9J413-6PJgWaqDkatP1lYPbIexX",
+    "pyth:-7": "EQDspH3a-VIRCCY5ibu0g-28ZK4yMmw3HhVLAuiU3pMhOanT",
+    "pyth:32767": "EQDFnCuJm66C5MWkLFFhPyWuar6e2px6cyMbmBY6Cyuaos5F"
+  },
+  "rewardUsers": {
+    "MAINNET_MASTER_TON_REWARD_CONFIG": {
+      "address": "EQD0ekZb1VHf8lBe5ulDfIU9HCdg5t5a5SDCLa2wXavdyHqC",
+      "claim": "a0e203cb65a77ee66cb83196d1122181570652fa63ff7157c49207b5faf2912f"
+    },
+    "MAINNET_MASTER_USDT_REWARD_CONFIG": {
+      "address": "EQC0_F2EA7D9McSaL1fj3F03zLaY0eYi9KKZJCcki5fHE-79",
+      "claim": "438c3014adeea1bccf93a13956f438801944cdeb47a400c3d39e446bba08b152"
+    },
+    "MAINNET_MASTER_EVAA_REWARD_CONFIG": {
+      "address": "EQBAqXq8lXJlSrSOq111IqwsXM1qAiX9BsdWIQhfhNXr88vR",
+      "claim": "c0303108f62b1742620bd8b47936f34447553fe6ddcefcb05be26eb43a63d814"
+    },
+    "TESTNET_MASTER_REWARD_CONFIG": {
+      "address": "EQBtp9zQrenIkOWLrrRbW_DR1msyUoD3Yl3YxP0ymn9h3NQ0",
+      "claim": "282eeee2011db7efd607f81c5c982576377c8c88d1d05b58392997d2863afbaf"
+    },
+    "TESTNET_MASTER_EUSDT_REWARD_CONFIG": {
+      "address": "EQDDTtahCl1dzOyN1gf2YFnCaTsHFB7IRXSpm2HkeCHy1Nwt",
+      "claim": "bc7e8a113da26ff1d0c60d5968010d44b5a776044ab171a8b78139c4b224a992"
+    }
+  },
+  "signedClaim": "8c29319a6b83d6b9845b97cf168ab95898f2921fb3876787d53fe355d2cee2d5"
+}

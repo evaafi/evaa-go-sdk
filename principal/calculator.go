@@ -1,8 +1,9 @@
 package principal
 
 import (
-	"github.com/evaafi/evaa-go-sdk/config"
 	"math/big"
+
+	"github.com/evaafi/evaa-go-sdk/config"
 )
 
 type Calculator struct {
